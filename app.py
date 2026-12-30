@@ -3,15 +3,14 @@
 from pathlib import Path
 from io import BytesIO
 import hashlib
-import tempfile
 import time
 
-import joblib
-import numpy as np
+import torch
+from torch import nn
+from torchvision import models, transforms
 import streamlit as st
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
-from feature_extraction import extract_features
 
 
 st.set_page_config(
@@ -22,7 +21,7 @@ st.set_page_config(
 )
 
 BASE_DIR = Path(__file__).resolve().parent
-MODEL_PATH = BASE_DIR / "somali_fruits_model.joblib"
+MODEL_PATH = BASE_DIR / "somali_fruits_model_v4.pt"
 CONFIDENCE_THRESHOLD = 0.60
 
 CLASS_NAMES = {
@@ -34,16 +33,25 @@ CLASS_NAMES = {
     "yaanyo_": "Yaanyo (Tomato)",
 }
 
-# Counts from the project's cleaned dataset (3,253 images).
+# Exact class order and preprocessing from the V3/V4 training checkpoint.
+CLASSES = ["baradho", "barbarooni", "basal", "canbo", "moos", "yaanyo_"]
+PREPROCESSING = {"size": 224, "mean": [0.485, 0.456, 0.406], "std": [0.229, 0.224, 0.225], "fill": [124, 116, 104], "resize": "letterbox_bilinear"}
 CATEGORIES = [
-    ("baradho", "🥔", "Baradho", "Potato", 441),
-    ("barbarooni", "🫑", "Barbarooni", "Bell pepper", 518),
-    ("basal", "🧅", "Basal", "Onion", 954),
-    ("canbo", "🥭", "Canbo", "Mango", 734),
-    ("moos", "🍌", "Moos", "Banana", 376),
-    ("yaanyo_", "🍅", "Yaanyo", "Tomato", 230),
+    ("baradho", "🥔", "Baradho", "Potato"),
+    ("barbarooni", "🫑", "Barbarooni", "Bell pepper"),
+    ("basal", "🧅", "Basal", "Onion"),
+    ("canbo", "🥭", "Canbo", "Mango"),
+    ("moos", "🍌", "Moos", "Banana"),
+    ("yaanyo_", "🍅", "Yaanyo", "Tomato"),
 ]
-DATASET_IMAGES = sum(category[4] for category in CATEGORIES)
+
+def preprocess(image):
+    image = ImageOps.pad(image, (224, 224), method=Image.Resampling.BILINEAR,
+                         color=(124, 116, 104), centering=(0.5, 0.5))
+    return transforms.Compose([
+        transforms.ToTensor(),
+        transforms.Normalize(PREPROCESSING["mean"], PREPROCESSING["std"]),
+    ])(image).unsqueeze(0)
 
 # Fixed, original visual design; no extra dependency is required.
 st.markdown(
@@ -209,21 +217,41 @@ st.markdown(
 
 
 @st.cache_resource
-def load_model():
-    return joblib.load(MODEL_PATH)
-
+def load_model(path, model_version):
+    # Load strictly the user-trained state_dict without downloading weights.
+    torch.set_num_threads(2)
+    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+    if checkpoint.get("architecture") != "mobilenet_v3_small":
+        raise ValueError("Unexpected model architecture.")
+    if checkpoint.get("classes") != CLASSES:
+        raise ValueError("Unexpected class order.")
+    if checkpoint.get("preprocessing") != PREPROCESSING:
+        raise ValueError("Checkpoint preprocessing does not match the app.")
+    if checkpoint.get("stage") != "v4_domain_adaptation":
+        raise ValueError("This is not the expected V4 checkpoint.")
+    model = models.mobilenet_v3_small(weights=None)
+    model.classifier[-1] = nn.Linear(model.classifier[-1].in_features, len(CLASSES))
+    model.load_state_dict(checkpoint["state_dict"], strict=True)
+    model.eval()
+    return model, checkpoint.get("validation", {}), checkpoint.get("epoch")
 
 try:
-    model = load_model()
-except Exception:
-    st.error("The trained model could not be loaded. Check that the original model file is present and the required package versions are installed.")
+    model_version = MODEL_PATH.stat().st_mtime_ns
+    model, metrics, best_epoch = load_model(str(MODEL_PATH), model_version)
+except FileNotFoundError:
+    st.error("Model file missing. Add somali_fruits_model_v4.pt beside app.py in GitHub.")
+    st.stop()
+except Exception as exc:
+    st.error(f"The V4 model could not load: {exc}")
     st.stop()
 
-# Read these metrics from the original fitted model, rather than guessing.
-forest = getattr(model, "named_steps", {}).get("model", model)
-class_count = len(model.classes_)
-feature_count = int(model.n_features_in_)
-tree_count = len(forest.estimators_)
+def format_metric(value):
+    if isinstance(value, (int, float)) and 0 <= value <= 1:
+        return f"{value:.2%}"
+    return "—"
+
+internal_accuracy = metrics.get("internal", {}).get("accuracy")
+external_accuracy = metrics.get("external_development", {}).get("accuracy")
 
 with st.sidebar:
     st.markdown(
@@ -232,16 +260,18 @@ with st.sidebar:
     )
     st.write("SIMAD University")
     st.caption("MSc Data Science · Task 9")
-    st.success("Random Forest model ready")
+    st.success("MobileNetV3 · V4 model ready")
     st.divider()
     st.subheader("Model settings")
-    st.caption("Classification: Random Forest")
+    st.caption("Architecture: MobileNetV3 Small")
+    st.caption(f"Saved training epoch: {best_epoch}")
     st.caption(f"Predictions below {CONFIDENCE_THRESHOLD:.0%} are marked uncertain.")
+    st.caption("V4 development metrics are not independent test results.")
 
 st.markdown(
     """
     <header class="sfv-hero">
-      <div class="sfv-eyebrow">AI image classification</div>
+      <div class="sfv-eyebrow">MobileNetV3 · Model V4</div>
       <h1>Somali Fruits &amp; Vegetables</h1>
       <p>Identify one of six fruits or vegetables using an image.</p>
     </header>
@@ -250,20 +280,20 @@ st.markdown(
 )
 
 m1, m2, m3, m4 = st.columns(4)
-m1.metric("Supported classes", class_count)
-m2.metric("Dataset images", f"{DATASET_IMAGES:,}")
-m3.metric("Image features", f"{feature_count:,}")
-m4.metric("Random Forest trees", tree_count)
+m1.metric("Supported classes", len(CLASSES))
+m2.metric("New training images", "600")
+m3.metric("Internal validation", format_metric(internal_accuracy))
+m4.metric("External development", format_metric(external_accuracy))
+st.caption("External development data was used in model selection. Independent test accuracy is not yet established.")
 
 st.subheader("Supported Fruit & Vegetable Categories")
 category_cards = []
-for _, icon, somali, english, count in CATEGORIES:
+for _, icon, somali, english in CATEGORIES:
     category_cards.append(
         f'<div class="sfv-class-card">'
         f'<span class="sfv-class-icon" aria-hidden="true">{icon}</span>'
         f'<span class="sfv-class-name">{somali}</span>'
         f'<span class="sfv-class-english">{english}</span>'
-        f'<span class="sfv-class-count">{count:,} images</span>'
         f'</div>'
     )
 st.markdown(
@@ -289,7 +319,8 @@ with preview_col:
     if uploaded is not None:
         try:
             image_data = uploaded.getvalue()
-            image = Image.open(BytesIO(image_data)).convert("RGB")
+            with Image.open(BytesIO(image_data)) as opened:
+                image = ImageOps.exif_transpose(opened).convert("RGB")
             image_key = hashlib.sha256(image_data).hexdigest()
             st.image(image, use_container_width=True, caption=uploaded.name)
         except (UnidentifiedImageError, OSError, ValueError):
@@ -310,37 +341,28 @@ with result_col:
             try:
                 with st.spinner("Analyzing image..."):
                     start = time.perf_counter()
-                    with tempfile.TemporaryDirectory() as folder:
-                        path = Path(folder) / Path(uploaded.name).name
-                        path.write_bytes(image_data)
-
-                        features = extract_features(str(path))
-                        features = np.asarray(features).reshape(1, -1)
-
-                        if features.shape[1] != model.n_features_in_:
-                            raise ValueError("Feature count mismatch")
-                        if not np.isfinite(features).all():
-                            raise ValueError("Some image features are not finite")
-
-                        prediction = str(model.predict(features)[0])
-                        probabilities = model.predict_proba(features)[0]
+                    with torch.inference_mode():
+                        logits = model(preprocess(image))
+                        probabilities = torch.softmax(logits, dim=1)[0].tolist()
+                    prediction = CLASSES[max(range(len(CLASSES)), key=probabilities.__getitem__)]
                     elapsed = time.perf_counter() - start
 
                     st.session_state["sfv_result"] = {
                         "image_key": image_key,
+                        "model_version": model_version,
                         "prediction": prediction,
-                        "confidence": float(probabilities.max()),
+                        "confidence": float(max(probabilities)),
                         "elapsed": elapsed,
                         "probabilities": [
                             (str(label), float(probability))
-                            for label, probability in zip(model.classes_, probabilities)
+                            for label, probability in zip(CLASSES, probabilities)
                         ],
                     }
             except Exception as exc:
                 st.error(f"Prediction failed: {exc}")
 
         result = st.session_state.get("sfv_result")
-        if result is not None and result["image_key"] == image_key:
+        if result is not None and result["image_key"] == image_key and result.get("model_version") == model_version:
             confidence = result["confidence"]
             label = CLASS_NAMES.get(result["prediction"], result["prediction"])
 
@@ -361,7 +383,7 @@ with result_col:
             ):
                 st.write(f"{CLASS_NAMES.get(cls, cls)}: {probability:.2%}")
                 st.progress(probability)
-            st.caption("Confidence is a model probability, not guaranteed correctness.")
+            st.caption("Confidence is an uncalibrated model probability, not guaranteed correctness. Other foods may be misclassified.")
 
 st.markdown('<hr class="sfv-divider">', unsafe_allow_html=True)
 st.caption("SIMAD University · Master of Science in Data Science · Task 9 Cloud Deployment")
