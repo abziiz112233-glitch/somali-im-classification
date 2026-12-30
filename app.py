@@ -45,6 +45,16 @@ CATEGORIES = [
     ("yaanyo_", "🍅", "Yaanyo", "Tomato"),
 ]
 
+# Verified data counts for the completed V4 experiment.
+ORIGINAL_DATASET_COUNTS = dict(zip(CLASSES, [441, 518, 954, 734, 376, 230]))
+ORIGINAL_TRAIN_COUNTS = dict(zip(CLASSES, [309, 362, 668, 514, 263, 161]))
+NEW_TRAIN_COUNTS = dict(zip(CLASSES, [100, 200, 50, 150, 50, 50]))
+ORIGINAL_DATASET_TOTAL = sum(ORIGINAL_DATASET_COUNTS.values())
+NEW_TRAIN_TOTAL = sum(NEW_TRAIN_COUNTS.values())
+TOTAL_DATASET_IMAGES = ORIGINAL_DATASET_TOTAL + NEW_TRAIN_TOTAL
+COMBINED_TRAIN_TOTAL = sum(ORIGINAL_TRAIN_COUNTS.values()) + NEW_TRAIN_TOTAL
+assert TOTAL_DATASET_IMAGES == 3853 and COMBINED_TRAIN_TOTAL == 2877
+
 def preprocess(image):
     image = ImageOps.pad(image, (224, 224), method=Image.Resampling.BILINEAR,
                          color=(124, 116, 104), centering=(0.5, 0.5))
@@ -281,19 +291,24 @@ st.markdown(
 
 m1, m2, m3, m4 = st.columns(4)
 m1.metric("Supported classes", len(CLASSES))
-m2.metric("New training images", "600")
+m2.metric("Total Dataset Images", f"{TOTAL_DATASET_IMAGES:,}")
 m3.metric("Internal validation", format_metric(internal_accuracy))
 m4.metric("External development", format_metric(external_accuracy))
+st.caption(f"Dataset: {ORIGINAL_DATASET_TOTAL:,} original + {NEW_TRAIN_TOTAL:,} new images. Training: {COMBINED_TRAIN_TOTAL:,}; validation: 488; test: 488. Separate external development: 180 (not included in dataset total).")
 st.caption("External development data was used in model selection. Independent test accuracy is not yet established.")
 
 st.subheader("Supported Fruit & Vegetable Categories")
 category_cards = []
-for _, icon, somali, english in CATEGORIES:
+for key, icon, somali, english in CATEGORIES:
+    original = ORIGINAL_DATASET_COUNTS[key]
+    new = NEW_TRAIN_COUNTS[key]
     category_cards.append(
         f'<div class="sfv-class-card">'
         f'<span class="sfv-class-icon" aria-hidden="true">{icon}</span>'
         f'<span class="sfv-class-name">{somali}</span>'
         f'<span class="sfv-class-english">{english}</span>'
+        f'<span class="sfv-class-count">{original + new:,} total images</span>'
+        f'<span class="sfv-class-english">{original:,} original + {new:,} new</span>'
         f'</div>'
     )
 st.markdown(
