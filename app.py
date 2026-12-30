@@ -1,51 +1,140 @@
-
 import streamlit as st
+import joblib
+import numpy as np
 from PIL import Image
+from pathlib import Path
+import tempfile
+import time
+
+from feature_extraction import extract_features
 
 st.set_page_config(
     page_title="Somali AI Classification",
-    page_icon="🍎",
+    page_icon="🥭",
     layout="wide"
 )
 
-st.title("SIMAD University")
-st.subheader("Master of Science in Data Science")
+BASE_DIR = Path(__file__).resolve().parent
 
-st.markdown("### Task 9 - Cloud Deployment")
-st.title("AI Image Classification System")
+@st.cache_resource
+def load_model():
+    return joblib.load(
+        BASE_DIR / "somali_fruits_model.joblib"
+    )
 
-st.sidebar.header("Select Project")
+model = load_model()
 
-project = st.sidebar.selectbox(
-    "Choose a student project",
-    ["Somali Fruits and Vegetables"]
-)
+CLASS_NAMES = {
+    "baradho": "Baradho (Potato)",
+    "barbarooni": "Barbarooni (Bell Pepper)",
+    "basal": "Basal (Onion)",
+    "canbo": "Canbo (Mango)",
+    "moos": "Moos (Banana)",
+    "yaanyo_": "Yaanyo (Tomato)"
+}
 
-st.write("Selected project:", project)
+st.sidebar.title("Project Information")
+st.sidebar.write("SIMAD University")
+st.sidebar.write("MSc Data Science")
+st.sidebar.write("Task 9 – Cloud Deployment")
+st.sidebar.success("Random Forest Model Loaded")
 
-st.info("Best Model: Random Forest")
+st.title("Somali AI Image Classification")
 
-col1, col2, col3 = st.columns(3)
+st.markdown("""
+### SIMAD University
+Master of Science in Data Science
 
-col1.metric("Test Accuracy", "87.50%")
-col2.metric("Macro F1", "86.71%")
-col3.metric("Classes", "6")
+**Task 9 – Cloud Deployment**
+""")
 
-uploaded_file = st.file_uploader(
-    "Upload an image",
+c1, c2, c3 = st.columns(3)
+
+c1.metric("Classes", 6)
+c2.metric("Features", 1912)
+c3.metric("Random Forest Trees", 444)
+
+st.divider()
+
+uploaded = st.file_uploader(
+    "Upload a fruit or vegetable image",
     type=["jpg", "jpeg", "png"]
 )
 
-if uploaded_file is not None:
-    image = Image.open(uploaded_file).convert("RGB")
+if uploaded is not None:
 
-    st.image(image, caption="Uploaded Image", width=350)
+    image = Image.open(uploaded).convert("RGB")
 
-    if st.button("Predict Image"):
-        st.warning(
-            "Prediction unavailable: feature extraction "
-            "integration is pending."
-        )
+    left, right = st.columns(2)
+
+    with left:
+        st.subheader("Uploaded Image")
+        st.image(image, use_container_width=True)
+
+    with right:
+
+        st.subheader("AI Prediction")
+
+        if st.button(
+            "Predict Image",
+            type="primary",
+            use_container_width=True
+        ):
+
+            try:
+                start = time.perf_counter()
+
+                with tempfile.TemporaryDirectory() as folder:
+
+                    path = Path(folder) / Path(uploaded.name).name
+                    path.write_bytes(uploaded.getvalue())
+
+                    features = extract_features(str(path))
+                    features = np.asarray(features).reshape(1, -1)
+
+                    if features.shape[1] != model.n_features_in_:
+                        raise ValueError("Feature count mismatch")
+
+                    prediction = model.predict(features)[0]
+                    probabilities = model.predict_proba(features)[0]
+
+                confidence = float(probabilities.max())
+
+                elapsed = time.perf_counter() - start
+
+                st.success(CLASS_NAMES.get(prediction, prediction))
+
+                st.metric(
+                    "Prediction Confidence",
+                    f"{confidence * 100:.2f}%"
+                )
+
+                st.progress(confidence)
+
+                st.metric(
+                    "Processing Time",
+                    f"{elapsed:.3f} seconds"
+                )
+
+                st.subheader("Class Probabilities")
+
+                for label, probability in sorted(
+                    zip(model.classes_, probabilities),
+                    key=lambda x: x[1],
+                    reverse=True
+                ):
+                    st.write(
+                        f"{CLASS_NAMES.get(label, label)}: "
+                        f"{probability * 100:.2f}%"
+                    )
+                    st.progress(float(probability))
+
+            except Exception as e:
+                st.error(f"Prediction failed: {e}")
 
 st.divider()
-st.caption("SIMAD University | Machine Learning | 2026")
+
+st.caption(
+    "SIMAD University | MSc Data Science | "
+    "Somali Fruits and Vegetables Classification"
+)
